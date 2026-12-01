@@ -11,6 +11,7 @@
 #include <bit>
 #include <cstring>
 #include <intrin.h>
+#include <spdlog/spdlog.h>
 
 namespace
 {
@@ -23,6 +24,19 @@ namespace
         0x48, 0x83, 0xEC, 0x48, 0x4D, 0x8B, 0x50, 0x10,
         0x48, 0x89, 0x54, 0x24, 0x20
     };
+
+    bool WritePointerSafely(std::uintptr_t address, std::uintptr_t value) noexcept
+    {
+        DWORD oldProtect{};
+        if (!VirtualProtect(reinterpret_cast<void*>(address), sizeof(value), PAGE_READWRITE, &oldProtect)) {
+            return false;
+        }
+        auto* slot = reinterpret_cast<void* volatile*>(address);
+        InterlockedExchangePointer(slot, reinterpret_cast<void*>(value));
+        DWORD ignored{};
+        const bool restored = VirtualProtect(reinterpret_cast<void*>(address), sizeof(value), oldProtect, &ignored) != FALSE;
+        return restored;
+    }
 
     struct Hook
     {
@@ -66,26 +80,26 @@ namespace SymbolProbe
         REL::Relocation<std::uintptr_t> target{ REL::ID(kGetSpaceshipAddressLibraryID) };
         const auto address = target.address();
         if (address == 0 || !IsReadableRange(reinterpret_cast<void*>(address), kExpectedPrologue.size())) {
-            SFSE::log::error("GetSpaceship ID {} did not resolve to readable code", kGetSpaceshipAddressLibraryID);
+            spdlog::error("GetSpaceship ID {} did not resolve to readable code", kGetSpaceshipAddressLibraryID);
             return false;
         }
 
         if (config.verifyPrologue && std::memcmp(reinterpret_cast<void*>(address),
                 kExpectedPrologue.data(), kExpectedPrologue.size()) != 0) {
-            SFSE::log::error("GetSpaceship prologue verification failed at 0x{:X}; hook skipped", address);
+            spdlog::error("GetSpaceship prologue verification failed at 0x{:X}; hook skipped", address);
             return false;
         }
 
         const auto moduleBase = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
         const auto slotAddress = moduleBase + kGetSpaceshipRegistrationSlotRVA;
         if (!IsReadableRange(reinterpret_cast<void*>(slotAddress), sizeof(std::uintptr_t))) {
-            SFSE::log::error("GetSpaceship registration slot 0x{:X} is unreadable", slotAddress);
+            spdlog::error("GetSpaceship registration slot 0x{:X} is unreadable", slotAddress);
             return false;
         }
 
         const auto registeredHandler = *reinterpret_cast<const std::uintptr_t*>(slotAddress);
         if (registeredHandler != address) {
-            SFSE::log::error(
+            spdlog::error(
                 "GetSpaceship registration slot mismatch: slot 0x{:X} contains 0x{:X}, expected 0x{:X}",
                 slotAddress, registeredHandler, address);
             return false;
@@ -93,8 +107,13 @@ namespace SymbolProbe
 
         Hook::_original = reinterpret_cast<Handler>(registeredHandler);
         Hook::_targetAddress = address;
-        REL::safe_write(slotAddress, reinterpret_cast<std::uintptr_t>(Hook::Thunk));
-        SFSE::log::info(
+        if (!WritePointerSafely(slotAddress, reinterpret_cast<std::uintptr_t>(Hook::Thunk))) {
+            spdlog::error("Could not write GetSpaceship registration slot at 0x{:X}", slotAddress);
+            Hook::_original = nullptr;
+            Hook::_targetAddress = 0;
+            return false;
+        }
+        spdlog::info(
             "GetSpaceship probe installed through registration slot: ID {} handler 0x{:X} slot 0x{:X}",
             kGetSpaceshipAddressLibraryID, address, slotAddress);
         return true;

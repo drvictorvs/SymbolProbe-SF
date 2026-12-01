@@ -1,0 +1,6 @@
+.xmake/
+build/
+
+# Build outputs copied here by xmake's after_build step
+dist/**/*.dll
+dist/**/*.pdb
