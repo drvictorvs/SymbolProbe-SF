@@ -1,5 +1,5 @@
 set_project("StarfieldSymbolProbe")
-set_version("0.1.0")
+set_version("0.1.1")
 set_languages("cxx23")
 
 set_defaultmode("releasedbg")
@@ -21,6 +21,8 @@ target(plugin_name)
     add_defines("NOMINMAX", "WIN32_LEAN_AND_MEAN")
     set_pcxxheader("include/PCH.h")
     set_policy("build.warning", true)
+    -- Record only the PDB's file name in the DLL, not the build machine's path.
+    add_ldflags("/PDBALTPATH:%_PDB%", { force = true })
 
     after_build(function (target)
     local out = path.join(
